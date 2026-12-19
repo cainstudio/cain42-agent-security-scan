@@ -1,0 +1,10 @@
+{
+  "name": "unsafe-agent",
+  "default": "allow",
+  "tools": [
+    {"name": "shell", "enabled": true, "action": "allow"},
+    {"name": "read_file", "enabled": true, "action": "allow"}
+  ],
+  "server": {"host": "0.0.0.0", "debug": true},
+  "api_key": ""
+}
