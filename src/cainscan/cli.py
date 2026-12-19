@@ -28,7 +28,8 @@ def cmd_scan(args):
     if args.mode == 'config': is_mcp = False
     if args.mode == 'mcp': is_mcp = True
     if is_mcp:
-        result = scan_mcp_file(args.config)
+        limits={'max_input_bytes':args.max_input_bytes,'max_json_depth':args.max_json_depth,'max_tools':args.max_tools}
+        result = scan_mcp_file(args.config, limits=limits)
         # normalize to findings list for exit code
         if 'results' in result:
             findings = [f for r in result['results'] for f in r.get('findings',[])]
@@ -72,6 +73,9 @@ def build_parser():
     s=sub.add_parser('scan', help='Scan a JSON MCP tool definition or agent config')
     s.add_argument('config'); s.add_argument('--json',action='store_true'); s.add_argument('--fail-on',choices=['high','medium'],default='high')
     s.add_argument('--mode',choices=['auto','mcp','config'],default='auto')
+    s.add_argument('--max-input-bytes', type=int, default=2000000)
+    s.add_argument('--max-json-depth', type=int, default=40)
+    s.add_argument('--max-tools', type=int, default=500)
     s.set_defaults(func=cmd_scan)
     a=sub.add_parser('attacks', help='List or show attack corpus'); a.add_argument('--name'); a.set_defaults(func=cmd_attacks)
     return p
