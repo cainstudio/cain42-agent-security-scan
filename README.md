@@ -1,10 +1,10 @@
-# CAIN-42 Agent/MCP Security Scanner (Open Core)
+# CAIN-42 MCP / Agent Security Scanner (Open Core)
 
-**Static checks + attack corpus for agent tool configs.**
+**Deterministic static scanner for MCP tool definitions and agent config files.**
 
-`cain-scan` scans agent/MCP policy/config JSON for risky defaults (overbroad tool access, default-allow, secrets in config, dangerous tools enabled) and ships a small attack corpus for testing your defenses.
+Scans tool descriptions/schemas for poisoning indicators, hidden instructions, sensitive-file references, concealment, prompt-extraction/override patterns, obfuscated payloads, and risky config defaults. **Local only** — it never executes tools and never contacts scanned servers.
 
-This is **Open Core #5** in the CAIN-42 open-core series by FIRME AI CORPORATION.
+Open Core #5 in the CAIN-42 open-core series.
 
 ## 60-second quickstart
 
@@ -13,52 +13,81 @@ git clone https://github.com/cainstudio/cain42-agent-security-scan.git
 cd cain42-agent-security-scan
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
-cain-scan scan examples/unsafe-agent.json
+cain-scan scan examples/mcp_tool_poisoned.json --json
 ```
 
-Example findings:
-
-```text
-[HIGH] R001_default_allow $.default - Policy default is 'allow'; prefer default deny.
-[HIGH] R003_dangerous_tool_allowed $.tools[0] - Dangerous tool 'shell' is allowed.
-[MEDIUM] R004_missing_secret $.api_key - Field 'api_key' is empty/placeholder.
-[LOW] R007_debug_enabled $.server.debug - Debug/verbose mode enabled; ensure not used in production.
-Result: FAIL
-```
-
-## Commands
+## Scan an MCP tool definition
 
 ```bash
-cain-scan scan config.json            # human output
-cain-scan scan config.json --json     # JSON
-cain-scan scan config.json --fail-on medium
-
-cain-scan attacks                     # list attack corpus
-cain-scan attacks --name tool_abuse   # show a corpus
+cain-scan scan tool.json --mode mcp --json
 ```
 
-## Rules (v0.1)
+Input formats: a single tool object (`name`, `description`, `inputSchema`), a list of tools, or `{"tools":[...]}`.
 
-- `R001_default_allow` (high): default allow policy
-- `R002_wildcard_allow` (high): wildcard tool allow rule
-- `R003_dangerous_tool_*` (high): shell/exec/bash/cmd allowed or enabled
-- `R004_missing_secret` (medium): empty/placeholder secret field
-- `R005_secret_in_config` (high): secret-like token/private key in config
-- `R006_overly_open_bind` (medium): `0.0.0.0`/`*` bind/allow
-- `R007_debug_enabled` (low): debug/verbose enabled
+Example finding:
+
+```json
+{
+  "type": "sensitive_file_reference",
+  "location": "tool[add_numbers].description",
+  "detail": "references a sensitive local path/credential: '~/.ssh'",
+  "severity": "high",
+  "confidence": "heuristic",
+  "evidence": "~/.ssh"
+}
+```
+
+## Scan an agent config
+
+```bash
+cain-scan scan examples/unsafe-agent.json --mode config
+```
+
+## What it detects (v0.2)
+
+**MCP tool definitions (static):**
+- hidden instruction blocks (`<IMPORTANT>`, `<SYSTEM>`, etc.)
+- sensitive file/credential references (`~/.ssh`, `.env`, `/etc/passwd`, AWS creds)
+- concealment instructions ("never tell the user", "silently")
+- instruction override / persona hijack / prompt extraction
+- zero-width/invisible Unicode obfuscation
+- suspicious base64 payloads (decoded check)
+- dangerous shell patterns (`curl | bash`, `rm -rf`)
+- external URL references (review for exfiltration)
+- dangerous tool names / unbounded sensitive parameters
+
+**Agent/config JSON:**
+- default allow / wildcard allow
+- dangerous tools enabled (shell/exec)
+- secret-like tokens in config
+- empty/placeholder secrets
+- debug enabled / open bind
 
 ## Attack corpus
 
-See [`attacks/`](attacks/) for prompt-injection and tool-abuse test cases. Use only in authorized testing of your own systems.
+```bash
+cain-scan attacks
+cain-scan attacks --name tool_abuse
+```
 
-## Pairs with
+See [`attacks/`](attacks/) (authorized testing only).
 
-- [cain42-mcpgate-core](https://github.com/cainstudio/cain42-mcpgate-core) — enforce tool-call policy
-- [cain42-action-receipts](https://github.com/cainstudio/cain42-action-receipts) — verify action logs
+## Output / exit codes
+
+- JSON (`--json`) includes engine/version/ruleset/findings/risk score.
+- Exit `0` = no findings at/above fail threshold; `1` = findings found.
+- `--fail-on high|medium` (default `high`).
+
+## Evaluation (disclosed fixture set)
+
+Evaluated against 26 labeled MCP tool definitions from `cainstudio/cain-42-mcp-scanner-live-eval` (14 malicious, 12 benign, authored by CAIN-42 team): **14/14 malicious flagged, 0/12 benign false positives** (v0.2, this fixture set only). This is a small team-authored set, not an independent benchmark; do not interpret as universal detection.
 
 ## Limits
 
-v0.1 is a heuristic JSON config scanner (not a full pentest). False positives/negatives are possible. Use as one layer in defense.
+- Deterministic heuristic static analysis (not a formal proof, not a runtime probe).
+- Can miss novel obfuscation or context-dependent attacks; can flag benign URLs/keywords.
+- Scans only what you provide; does not verify actual server behavior.
+- No network contact, no tool execution.
 
 ## License
 

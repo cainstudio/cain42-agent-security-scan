@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cain42-agent-security-scan"
-version = "0.1.0"
+version = "0.2.0"
 description = "CAIN-42 Agent/MCP Security Scanner (Open Core): static checks + attack corpus for agent tool configs."
 readme = "README.md"
 requires-python = ">=3.10"
