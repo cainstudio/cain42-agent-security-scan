@@ -3,9 +3,19 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: python -m pip install --upgrade pip && pip install -e . pytest
-      - run: PYTHONPATH=src pytest -q
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install --upgrade pip && pip install -e . pytest
+      - name: Unit tests
+        run: PYTHONPATH=src pytest -q
+      - name: Independent verifier (fixture eval)
+        run: PYTHONPATH=src python3 verifier/verify_mcp_eval.py --fixture tests/fixtures_mcp_eval26.json --scanner "python3 -m cainscan scan --json --mode mcp"
+      - name: Package build
+        run: python -m pip install build && python -m build

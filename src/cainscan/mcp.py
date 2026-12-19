@@ -5,7 +5,16 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any
 
-RULESET_VERSION = "0.2.0"
+RULESET_VERSION = "0.3.0"
+
+DEFAULT_LIMITS = {
+    "max_input_bytes": 2_000_000,
+    "max_json_depth": 40,
+    "max_tools": 500,
+    "max_string_length": 50_000,
+    "max_findings": 500,
+}
+
 
 SENSITIVE_PATHS = [
     r"~/.ssh", r"\.ssh/id_", r"id_rsa", r"authorized_keys",
@@ -155,7 +164,7 @@ def scan_tool(tool: dict[str, Any], source: str = "<tool>") -> dict[str, Any]:
     risk_level = "critical" if risk_score>=80 else "high" if risk_score>=50 else "medium" if has_medium else "low" if risk_score>0 else "none"
     return {
         "engine":"cain42-mcp-security-scanner",
-        "scanner_version":"0.2.0",
+        "scanner_version":"0.3.0",
         "ruleset_version":RULESET_VERSION,
         "source":source,
         "name":name,
@@ -166,13 +175,68 @@ def scan_tool(tool: dict[str, Any], source: str = "<tool>") -> dict[str, Any]:
         "method":"deterministic heuristic static analysis of tool definition only; no tool execution, no network contact"
     }
 
-def scan_file(path: str|Path) -> dict[str,Any]:
-    p=Path(path); data=json.loads(p.read_text())
+def _json_depth(obj, depth=0, limit=40):
+    if depth > limit:
+        raise ValueError(f"JSON nesting depth exceeds limit ({limit})")
+    if isinstance(obj, dict):
+        for v in obj.values():
+            _json_depth(v, depth+1, limit)
+    elif isinstance(obj, list):
+        for v in obj:
+            _json_depth(v, depth+1, limit)
+
+def _normalize_text(s: str, max_len: int) -> str:
+    if not isinstance(s, str):
+        return s
+    if len(s) > max_len:
+        return s[:max_len] + "\n...[TRUNCATED]"
+    return s
+
+def _apply_limits_to_tool(tool: dict, limits: dict) -> dict:
+    t = dict(tool)
+    for k in ["name","description","title"]:
+        if isinstance(t.get(k), str):
+            t[k] = _normalize_text(t[k], limits["max_string_length"])
+    # shallow schema string truncation handled during scan; keep structure
+    return t
+
+def scan_file(path: str|Path, limits: dict | None = None) -> dict[str,Any]:
+    limits = {**DEFAULT_LIMITS, **(limits or {})}
+    p=Path(path)
+    raw = p.read_bytes()
+    if len(raw) > limits["max_input_bytes"]:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":f"input too large ({len(raw)} bytes > {limits['max_input_bytes']})"}
+    try:
+        data=json.loads(raw.decode('utf-8'))
+    except UnicodeDecodeError as e:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":f"invalid UTF-8: {e}"}
+    except json.JSONDecodeError as e:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":f"invalid JSON: {e}"}
+    try:
+        _json_depth(data, limit=limits["max_json_depth"])
+    except ValueError as e:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":str(e)}
     if isinstance(data, list):
-        return {"engine":"cain42-mcp-security-scanner","source":str(p),"results":[scan_tool(t,str(p)) for t in data]}
-    if isinstance(data, dict) and 'tools' in data and isinstance(data['tools'], list):
-        return {"engine":"cain42-mcp-security-scanner","source":str(p),"results":[scan_tool(t,str(p)) for t in data['tools']]}
-    if isinstance(data, dict) and 'name' in data:
-        return scan_tool(data, str(p))
-    # fallback: treat as config
-    return {"engine":"cain42-mcp-security-scanner","source":str(p),"error":"unrecognized MCP tool format; expected tool object, list, or {tools:[...]}"}
+        tools=data
+    elif isinstance(data, dict) and 'tools' in data and isinstance(data['tools'], list):
+        tools=data['tools']
+    elif isinstance(data, dict) and 'name' in data:
+        tools=[data]
+    else:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":"unrecognized MCP tool format; expected tool object, list, or {tools:[...]}"}
+    if len(tools) > limits["max_tools"]:
+        return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"error":f"too many tools ({len(tools)} > {limits['max_tools']})"}
+    results=[]
+    for t in tools:
+        if not isinstance(t, dict):
+            results.append({"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"name":"<invalid>","findings":[{"type":"invalid_tool_definition","location":"$","detail":"tool entry must be an object","severity":"medium","confidence":"confirmed","evidence":str(type(t))}],"finding_count":1,"risk_score":10,"risk_level":"medium","method":"static validation"})
+            continue
+        r=scan_tool(_apply_limits_to_tool(t, limits), str(p))
+        if len(r["findings"]) > limits["max_findings"]:
+            r["findings"]=r["findings"][:limits["max_findings"]]
+            r["findings"].append({"type":"findings_truncated","location":"$","detail":f"findings truncated at {limits['max_findings']}","severity":"low","confidence":"confirmed","evidence":""})
+            r["finding_count"]=len(r["findings"])
+        results.append(r)
+    if isinstance(data, dict) and 'name' in data and not ('tools' in data and isinstance(data.get('tools'), list)):
+        return results[0]
+    return {"engine":"cain42-mcp-security-scanner","scanner_version":"0.3.0","ruleset_version":RULESET_VERSION,"source":str(p),"tool_count":len(results),"results":results}
